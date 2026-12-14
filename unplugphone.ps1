@@ -439,16 +439,10 @@ foreach ($a in ($Options -split "\s+")) { if ($a) { $argList += $a } }
 if ($ScreenOff) {
     # Older scrcpy builds lack some of these flags, so only add what this
     # build understands instead of failing with "unknown option".
-    # (Do not name this $help: PowerShell variables are case-insensitive
-    # and would collide with the -Help switch parameter.)
     $helpText = ""
     try { $helpText = (& $script:Scrcpy --help 2>&1 | Out-String) } catch { }
     $argList += "--turn-screen-off"
-    if ($helpText -match "--power-off-on-close")  { $argList += "--power-off-on-close" }
-    # The long timeout stops Android from dozing/locking the phone in the
-    # middle of a session (the lock screen would replace your apps).
-    # scrcpy restores the original value on exit.
-    if ($helpText -match "--screen-off-timeout") { $argList += "--screen-off-timeout=86400" }
+    if ($helpText -match "--power-off-on-close") { $argList += "--power-off-on-close" }
 }
 
 $cmdLine = "$script:Scrcpy $($argList -join ' ')"
@@ -465,9 +459,29 @@ Say "    $cmdLine" "DarkGray"
 Say "    (close the phone window to stop)"
 Say ""
 
+# Android's own screen timeout (often 5 minutes) would put the phone to sleep
+# and show the lock screen mid-session - even when the display is off. Raise it
+# here so it works no matter when the phone is unlocked, then put it back.
+$origTimeout = $null
+if ($ScreenOff) {
+    $origTimeout = Adb @("-s", $device, "shell", "settings", "get", "system", "screen_off_timeout")
+    if ($origTimeout -match "^\d+$" -and [int64]$origTimeout -lt 86400000) {
+        Adb @("-s", $device, "shell", "settings", "put", "system", "screen_off_timeout", "86400000") | Out-Null
+        Say "    screen timeout raised for this session (was $origTimeout ms)" "DarkGray"
+    } else {
+        $origTimeout = $null
+    }
+}
+
 $prev = $ErrorActionPreference
 $ErrorActionPreference = "Continue"
-try { & $script:Scrcpy @argList } finally { $ErrorActionPreference = $prev }
+try { & $script:Scrcpy @argList }
+finally {
+    $ErrorActionPreference = $prev
+    if ($origTimeout) {
+        Adb @("-s", $device, "shell", "settings", "put", "system", "screen_off_timeout", $origTimeout) | Out-Null
+    }
+}
 
 if ($LASTEXITCODE -ne 0 -and $null -ne $LASTEXITCODE) {
     Die "scrcpy exited with code $LASTEXITCODE"

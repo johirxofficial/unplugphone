@@ -461,10 +461,6 @@ for a in $EXTRA_OPTS; do ARGS+=("$a"); done
 if [ "$SCREEN_OFF" -eq 1 ]; then
     ARGS+=(--turn-screen-off)
     supports "--power-off-on-close" && ARGS+=(--power-off-on-close)
-    # The long timeout stops Android from dozing/locking the phone in the
-    # middle of a session (the lock screen would replace your apps).
-    # scrcpy restores the original value on exit.
-    supports "--screen-off-timeout" && ARGS+=(--screen-off-timeout=86400)
 fi
 
 if [ "$DRY_RUN" -eq 1 ]; then
@@ -479,8 +475,36 @@ dim "$SCRCPY ${ARGS[*]}"
 say "    (close the phone window to stop)"
 say ""
 
+# Android's own screen timeout (often 5 minutes) would put the phone to sleep
+# and show the lock screen mid-session - even when the display is off. Raise it
+# here so it works no matter when the phone is unlocked, then put it back.
+ORIG_TIMEOUT=""
+restore_timeout() {
+    if [ -n "$ORIG_TIMEOUT" ]; then
+        "$ADB" -s "$DEVICE" shell settings put system screen_off_timeout "$ORIG_TIMEOUT" >/dev/null 2>&1 || true
+        ORIG_TIMEOUT=""
+    fi
+}
+trap restore_timeout EXIT
+
+if [ "$SCREEN_OFF" -eq 1 ]; then
+    ORIG_TIMEOUT="$(adbq -s "$DEVICE" shell settings get system screen_off_timeout | tr -d ' \r\n')"
+    case "$ORIG_TIMEOUT" in
+        ''|*[!0-9]*)
+            ORIG_TIMEOUT="" ;;
+        *)
+            if [ "$ORIG_TIMEOUT" -lt 86400000 ]; then
+                adbq -s "$DEVICE" shell settings put system screen_off_timeout 86400000 >/dev/null
+                dim "screen timeout raised for this session (was $ORIG_TIMEOUT ms)"
+            else
+                ORIG_TIMEOUT=""
+            fi ;;
+    esac
+fi
+
 "$SCRCPY" "${ARGS[@]}"
 rc=$?
+restore_timeout
 if [ "$rc" -ne 0 ]; then
     die "scrcpy exited with code $rc"
 fi

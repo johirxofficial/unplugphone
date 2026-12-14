@@ -127,13 +127,15 @@ This is the mode for "phone in my pocket, work on the laptop".
 | **`-ScreenOff`** | **black** | **full control, apps usable** |
 | Power button / real lock | black + locked | **lock screen only** |
 
-`-ScreenOff` adds three flags:
+`-ScreenOff` passes two scrcpy flags and fixes one Android setting itself:
 
 - `--turn-screen-off` — the display is off, but the device stays awake and unlocked.
 - `--power-off-on-close` — the display stays off after you close the window.
-- `--screen-off-timeout=86400` — Android's screen timeout is raised to 24 h for the
-  session, so the phone does not doze/lock itself mid-session. scrcpy restores the
-  original value (normally 300 s) on exit.
+- **screen timeout** — the launcher reads Android's `screen_off_timeout` and raises it
+  to 24 h for the session (the usual value is 5 min), then restores the old value when
+  scrcpy exits. Doing this outside scrcpy means it also works if you unlock the phone
+  after the session has already started — otherwise Android would lock the phone again
+  five minutes later.
 
 **If the phone is locked when you start**, the lock screen is what scrcpy can show —
 Android does not let ADB see past a secure lock. Unlock it in the window with your
