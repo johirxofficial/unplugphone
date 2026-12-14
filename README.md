@@ -146,6 +146,34 @@ unlocked, and the laptop keeps working.
 > No tool can mirror a genuinely locked phone. That is an Android security boundary,
 > not a bug in this launcher.
 
+### First time without a cable (Android 11+)
+
+Wireless debugging can pair over Wi-Fi — no USB cable at all:
+
+1. On the phone: **Developer options → Wireless debugging** → **Pair device with pairing code**.
+2. Leave that dialog open. It shows a 6-digit code and an **IP:port inside the dialog**.
+3. Run the launcher. It finds the phone in pairing mode and asks for the code.
+   Type the code from the dialog.
+4. The launcher then connects on its own and opens the mirror.
+
+The catch: Android uses **two different ports**. The one inside the pairing dialog is
+for pairing only, and it dies when the dialog closes. The port at the top of the
+**Wireless debugging** screen is for connecting afterwards. Mixing them up gives
+`protocol fault (couldn't read status message)` — this is the most common pairing
+failure.
+
+If the launcher cannot pair automatically (mDNS blocked by the router or a VPN), it
+asks for the pairing IP:port from the dialog — type that, then the code again. You can
+always do it by hand:
+
+```bash
+adb pair 192.168.1.110:37123      # IP:port from the pairing dialog
+adb connect 192.168.1.110:37545   # IP:port at the top of Wireless debugging
+```
+
+Pairing is remembered. After a reboot you only re-enable Wireless debugging (the toggle
+is off after boot) — no new code is needed.
+
 ## How it connects
 
 1. A phone already connected over Wi-Fi → use it.
@@ -167,6 +195,9 @@ mDNS finds the new port, or the cached IP is retried on `:5555`.
 | Phone not found over Wi-Fi | Same network (not guest), phone unlocked, **Wireless debugging** on |
 | Works on USB, not Wi-Fi | Router client isolation / AP isolation is on — use USB or a hotspot |
 | `scrcpy: command not found` | Install scrcpy (see above); `adb` comes with it |
+| `protocol fault (couldn't read status message)` when pairing | You used the connect port, or the dialog closed. Use the IP:port **inside** the pairing dialog and keep it open |
+| `failed to connect` after pairing | The connect port changed — open Wireless debugging and use the IP:port at the top |
+| Pairing prompt never appears | VPN on the phone or laptop, guest Wi-Fi, or mDNS blocked; pair manually with `adb pair` |
 | Mirror is laggy | Lower quality: `-Options "--max-size=1024 --max-fps=30"` |
 | Black window, no picture | Update scrcpy; try `--video-codec=h264` in `-Options` |
 | Lock screen instead of apps | Phone is locked — unlock it, then press `Alt+O` |

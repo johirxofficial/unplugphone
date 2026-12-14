@@ -166,13 +166,16 @@ function Resolve-Adb {
 
 function Adb {
     param([string[]]$AdbArgs)
-    # adb writes normal status text to stderr; Windows PowerShell 5.1 turns
-    # redirected stderr into NativeCommandError. Relax it locally.
+    # adb writes normal status text (and its own errors) to stderr. Windows
+    # PowerShell 5.1 turns redirected stderr into ErrorRecord objects, and
+    # Out-String would expand those into multi-line PowerShell error blocks.
+    # Convert every line to plain text instead, so callers get exactly what
+    # adb printed.
     $prev = $ErrorActionPreference
     $ErrorActionPreference = "Continue"
-    try { $out = & $script:Adb @AdbArgs 2>&1 | Out-String }
+    try { $out = @(& $script:Adb @AdbArgs 2>&1) }
     finally { $ErrorActionPreference = $prev }
-    return $out.Trim()
+    return ((@($out) | ForEach-Object { "$_" }) -join "`n").Trim()
 }
 
 # --------------------------------------------------------------- adb state
@@ -267,6 +270,58 @@ function Test-PhoneLocked {
 }
 
 # --------------------------------------------------------------- discovery
+function Try-Pair {
+    param([string]$Endpoint, [string]$Code)
+    Say "    pairing with $Endpoint" "DarkGray"
+    $r = Adb @("pair", $Endpoint, $Code)
+    if ($r -match "Successfully paired") {
+        Ok "Paired with $Endpoint"
+        return $true
+    }
+    if ($r) { Say "    $r" "DarkGray" }
+    return $false
+}
+
+function Pair-Phone {
+    # The pairing service has its own short-lived port: it exists only while
+    # "Pair device with pairing code" is open, and it is not the port used to
+    # connect afterwards. mDNS can still hold a record from an older dialog,
+    # so try what was advertised, then ask for the address printed inside the
+    # dialog itself. That address is always the right one.
+    Warn "The phone is in pairing mode, but this PC is not paired yet."
+    if ($DryRun) {
+        Warn "Dry run: re-run without -DryRun to enter the pairing code."
+        return $false
+    }
+    Say  "    Keep the 'Pair device with pairing code' dialog open while pairing;"
+    Say  "    it closes if you leave Developer options or the screen locks."
+    $code = Read-Host "    Enter the 6-digit code shown on the phone"
+    if (-not $code) { return $false }
+    $code = $code.Trim()
+
+    $tried = @()
+    foreach ($ep in (Get-MdnsEndpoints).Pair) {
+        if ($tried -contains $ep) { continue }
+        $tried += $ep
+        if (Try-Pair $ep $code) { return $true }
+    }
+
+    Say  "    Auto-detect did not work. Type the IP:port shown inside the"
+    Say  "    pairing dialog (not the one at the top of the screen)."
+    $manual = Read-Host "    Pairing address (e.g. 192.168.1.110:37123)"
+    if (-not $manual) { return $false }
+    $manual = $manual.Trim()
+    if ($manual -notmatch ":\d+$") {
+        Warn "That address has no port - it should look like 192.168.1.110:37123."
+        return $false
+    }
+    if (Try-Pair $manual $code) { return $true }
+
+    $again = Read-Host "    New code from the dialog (empty = stop)"
+    if (-not $again) { return $false }
+    return (Try-Pair $manual $again.Trim())
+}
+
 function Find-Phone {
     $devs = @(Get-Devices | Where-Object { $_.State -eq "device" })
 
@@ -306,18 +361,22 @@ function Find-Phone {
         if ($s) { return $s }
     }
     if ($eps.Pair.Count -gt 0) {
-        Warn "The phone is in pairing mode, but this PC is not paired yet."
-        $pairEp = $eps.Pair[0]
-        $code = Read-Host "    Enter the 6-digit code shown on the phone"
-        if ($code) {
-            $r = Adb @("pair", $pairEp, $code.Trim())
-            if ($r) { Say "    $r" "DarkGray" }
-            for ($i = 0; $i -lt 6; $i++) {
+        if (Pair-Phone) {
+            Step "Connecting to the paired phone"
+            for ($i = 0; $i -lt 8; $i++) {
                 Start-Sleep -Milliseconds 900
                 foreach ($c in (Get-MdnsEndpoints).Connect) {
                     $s = Connect-Endpoint $c
                     if ($s) { return $s }
                 }
+            }
+            Warn "Could not detect the connect address automatically."
+            Say  "    Type the IP:port at the top of the Wireless debugging screen"
+            $manual = ""
+            if (-not $DryRun) { $manual = Read-Host "    Connect address" }
+            if ($manual) {
+                $s = Connect-Endpoint $manual.Trim()
+                if ($s) { return $s }
             }
         }
     }
@@ -397,8 +456,9 @@ if (-not $device) {
     Warn "  - Phone and laptop must be on the same Wi-Fi (router AP isolation OFF)"
     $lan = Get-LanIPv4
     if ($lan) { Warn "  - This laptop right now: $lan" }
+    if ($DryRun) { Warn "Dry run: no phone to show."; exit 0 }
     Say ""
-    $manual = Read-Host "    Type IP:port from the Wireless debugging screen (empty = quit)"
+    $manual = Read-Host "    Type IP:port from the top of the Wireless debugging screen (empty = quit)"
     if (-not $manual) { exit 1 }
     $device = Connect-Endpoint $manual.Trim()
     if (-not $device) { Die "Could not connect to $manual" }

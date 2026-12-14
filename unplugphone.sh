@@ -186,6 +186,59 @@ EOF
     done
 }
 
+try_pair() {
+    local ep="$1" code="$2" r
+    dim "pairing with $ep"
+    r="$(adbq pair "$ep" "$code")"
+    case "$r" in
+        *"Successfully paired"*) ok "Paired with $ep"; return 0 ;;
+    esac
+    [ -n "$r" ] && dim "$r"
+    return 1
+}
+
+pair_phone() {
+    # The pairing service has its own short-lived port: it exists only while
+    # "Pair device with pairing code" is open, and it is not the port used to
+    # connect afterwards. mDNS can still hold a record from an older dialog,
+    # so try what was advertised, then ask for the address printed inside the
+    # dialog itself.
+    warn "The phone is in pairing mode, but this machine is not paired yet."
+    if [ "$DRY_RUN" -eq 1 ]; then
+        warn "Dry run: re-run without --dry-run to enter the pairing code."
+        return 1
+    fi
+    say  "    Keep the 'Pair device with pairing code' dialog open while pairing;"
+    say  "    it closes if you leave Developer options or the screen locks."
+    printf '    Enter the 6-digit code shown on the phone: '
+    local code="" ep
+    read -r code || true
+    [ -z "$code" ] && return 1
+    code="$(printf '%s' "$code" | tr -d ' ')"
+
+    for ep in $MDNS_PAIR; do
+        try_pair "$ep" "$code" && return 0
+    done
+
+    say  "    Auto-detect did not work. Type the IP:port shown inside the"
+    say  "    pairing dialog (not the one at the top of the screen)."
+    printf '    Pairing address (e.g. 192.168.1.110:37123): '
+    local manual=""
+    read -r manual || true
+    [ -z "$manual" ] && return 1
+    case "$manual" in
+        *:[0-9]*) ;;
+        *) warn "That address has no port."; return 1 ;;
+    esac
+    try_pair "$manual" "$code" && return 0
+
+    printf '    New code from the dialog (empty = stop): '
+    local again=""
+    read -r again || true
+    [ -z "$again" ] && return 1
+    try_pair "$manual" "$(printf '%s' "$again" | tr -d ' ')"
+}
+
 cached_endpoint() {
     if [ -f "$CACHE_FILE" ]; then
         local v
@@ -282,16 +335,11 @@ find_phone() {
         fi
     done
     if [ -n "$MDNS_PAIR" ]; then
-        warn "The phone is in pairing mode, but this machine is not paired yet."
-        printf '    Enter the 6-digit code shown on the phone (empty = skip): '
-        local code=""
-        read -r code || true
-        if [ -n "$code" ]; then
-            local r
-            r="$(adbq pair "$(printf '%s' "$MDNS_PAIR" | awk '{ print $1 }')" "$(printf '%s' "$code" | tr -d ' ')")"
-            [ -n "$r" ] && dim "$r"
+        if pair_phone; then
+            step "Connecting to the paired phone"
             local i=0
-            while [ $i -lt 6 ]; do
+            local manual=""
+            while [ $i -lt 8 ]; do
                 sleep 0.9
                 collect_mdns
                 for ep in $MDNS_CONNECT; do
@@ -302,6 +350,19 @@ find_phone() {
                 done
                 i=$((i + 1))
             done
+            warn "Could not detect the connect address automatically."
+            say  "    Type the IP:port at the top of the Wireless debugging screen"
+            printf '    Connect address: '
+            local manual=""
+            if [ "$DRY_RUN" -eq 1 ]; then
+                manual=""
+            else
+                read -r manual || true
+            fi
+            if [ -n "$manual" ] && connect_endpoint "$manual"; then
+                DEVICE="$manual"
+                return 0
+            fi
         fi
     fi
 
@@ -416,8 +477,12 @@ if ! find_phone; then
     warn "  - Phone and laptop must be on the same Wi-Fi (router AP isolation OFF)"
     local_lan="$(lan_ip)"
     [ -n "$local_lan" ] && warn "  - This laptop right now: $local_lan"
+    if [ "$DRY_RUN" -eq 1 ]; then
+        warn "Dry run: no phone to show."
+        exit 0
+    fi
     say ""
-    printf '    Type IP:port from the Wireless debugging screen (empty = quit): '
+    printf '    Type IP:port from the top of the Wireless debugging screen (empty = quit): '
     manual=""
     read -r manual || true
     [ -z "$manual" ] && exit 1
