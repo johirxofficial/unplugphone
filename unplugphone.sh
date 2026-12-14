@@ -203,6 +203,7 @@ pair_phone() {
     # connect afterwards. mDNS can still hold a record from an older dialog,
     # so try what was advertised, then ask for the address printed inside the
     # dialog itself.
+    local code="${1:-}" ep manual="" again=""
     warn "The phone is in pairing mode, but this machine is not paired yet."
     if [ "$DRY_RUN" -eq 1 ]; then
         warn "Dry run: re-run without --dry-run to enter the pairing code."
@@ -210,20 +211,31 @@ pair_phone() {
     fi
     say  "    Keep the 'Pair device with pairing code' dialog open while pairing;"
     say  "    it closes if you leave Developer options or the screen locks."
-    printf '    Enter the 6-digit code shown on the phone: '
-    local code="" ep
-    read -r code || true
-    [ -z "$code" ] && return 1
+    if [ -z "$code" ]; then
+        printf '    Enter the 6-digit code shown on the phone: '
+        read -r code || true
+        [ -z "$code" ] && return 1
+    fi
     code="$(printf '%s' "$code" | tr -d ' ')"
 
     for ep in $MDNS_PAIR; do
         try_pair "$ep" "$code" && return 0
     done
 
-    say  "    Auto-detect did not work. Type the IP:port shown inside the"
-    say  "    pairing dialog (not the one at the top of the screen)."
+    if [ -n "$MDNS_PAIR" ]; then
+        # The address was fine, so the code was not - they are single use.
+        printf '    That did not pair. New code from the dialog (empty = skip): '
+        read -r again || true
+        if [ -n "$again" ]; then
+            for ep in $MDNS_PAIR; do
+                try_pair "$ep" "$(printf '%s' "$again" | tr -d ' ')" && return 0
+            done
+        fi
+    fi
+
+    say  "    Type the IP:port shown inside the pairing dialog"
+    say  "    (not the one at the top of the screen)."
     printf '    Pairing address (e.g. 192.168.1.110:37123): '
-    local manual=""
     read -r manual || true
     [ -z "$manual" ] && return 1
     case "$manual" in
@@ -233,7 +245,6 @@ pair_phone() {
     try_pair "$manual" "$code" && return 0
 
     printf '    New code from the dialog (empty = stop): '
-    local again=""
     read -r again || true
     [ -z "$again" ] && return 1
     try_pair "$manual" "$(printf '%s' "$again" | tr -d ' ')"
@@ -428,12 +439,15 @@ find_phone() {
     if [ "$DRY_RUN" -eq 0 ]; then
         warn "Nothing connected yet. If you removed this machine on the phone ('Forget'),"
         say  "    open Wireless debugging > Pair device with pairing code and keep"
-        say  "    that dialog open. Then press Enter here to scan again (q = quit)."
-        local attempt=1 answer="" ep
+        say  "    that dialog open. Press Enter to scan, or paste the 6-digit code"
+        say  "    straight away (q = quit)."
+        local attempt=1 answer="" ep pre=""
         while [ $attempt -le 3 ]; do
-            printf '    Rescan: '
+            printf '    Rescan / code: '
             read -r answer || true
             [ "$answer" = "q" ] && break
+            pre=""
+            if printf '%s' "$answer" | grep -qE '^[0-9]{6}$'; then pre="$answer"; fi
             collect_mdns
             for ep in $MDNS_CONNECT; do
                 if connect_endpoint "$ep"; then
@@ -441,7 +455,7 @@ find_phone() {
                     return 0
                 fi
             done
-            if [ -n "$MDNS_PAIR" ] && pair_phone; then
+            if [ -n "$MDNS_PAIR" ] && pair_phone "$pre"; then
                 connect_after_pair && return 0
             fi
             [ $attempt -lt 3 ] && warn "Still nothing. Is the pairing dialog open?"

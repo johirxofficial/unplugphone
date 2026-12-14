@@ -283,6 +283,7 @@ function Try-Pair {
 }
 
 function Pair-Phone {
+    param([string]$Code = "")
     # The pairing service has its own short-lived port: it exists only while
     # "Pair device with pairing code" is open, and it is not the port used to
     # connect afterwards. mDNS can still hold a record from an older dialog,
@@ -295,19 +296,31 @@ function Pair-Phone {
     }
     Say  "    Keep the 'Pair device with pairing code' dialog open while pairing;"
     Say  "    it closes if you leave Developer options or the screen locks."
-    $code = Read-Host "    Enter the 6-digit code shown on the phone"
-    if (-not $code) { return $false }
-    $code = $code.Trim()
+    if ($Code) {
+        $code = $Code.Trim()
+    } else {
+        $code = Read-Host "    Enter the 6-digit code shown on the phone"
+        if (-not $code) { return $false }
+        $code = $code.Trim()
+    }
 
-    $tried = @()
-    foreach ($ep in (Get-MdnsEndpoints).Pair) {
-        if ($tried -contains $ep) { continue }
-        $tried += $ep
+    $eps = @((Get-MdnsEndpoints).Pair)
+    foreach ($ep in $eps) {
         if (Try-Pair $ep $code) { return $true }
     }
 
-    Say  "    Auto-detect did not work. Type the IP:port shown inside the"
-    Say  "    pairing dialog (not the one at the top of the screen)."
+    if ($eps.Count -gt 0) {
+        # The address was fine, so the code was not - they are single use.
+        $again = Read-Host "    That did not pair. New code from the dialog (empty = skip)"
+        if ($again) {
+            foreach ($ep in $eps) {
+                if (Try-Pair $ep $again.Trim()) { return $true }
+            }
+        }
+    }
+
+    Say  "    Type the IP:port shown inside the pairing dialog"
+    Say  "    (not the one at the top of the screen)."
     $manual = Read-Host "    Pairing address (e.g. 192.168.1.110:37123)"
     if (-not $manual) { return $false }
     $manual = $manual.Trim()
@@ -429,16 +442,19 @@ function Find-Phone {
     if (-not $DryRun) {
         Warn "Nothing connected yet. If you removed this PC on the phone ('Forget'),"
         Say  "    open Wireless debugging > Pair device with pairing code and keep"
-        Say  "    that dialog open. Then press Enter here to scan again (q = quit)."
+        Say  "    that dialog open. Press Enter to scan, or paste the 6-digit code"
+        Say  "    straight away (q = quit)."
         for ($attempt = 1; $attempt -le 3; $attempt++) {
-            $answer = Read-Host "    Rescan"
+            $answer = Read-Host "    Rescan / code"
             if ($answer -eq "q") { break }
+            $preCode = ""
+            if ($answer -match "^\d{6}$") { $preCode = $answer.Trim() }
             $eps = Get-MdnsEndpoints
             foreach ($ep in $eps.Connect) {
                 $s = Connect-Endpoint $ep
                 if ($s) { return $s }
             }
-            if ($eps.Pair.Count -gt 0 -and (Pair-Phone)) {
+            if ($eps.Pair.Count -gt 0 -and (Pair-Phone -Code $preCode)) {
                 $s = Connect-AfterPair
                 if ($s) { return $s }
             }
