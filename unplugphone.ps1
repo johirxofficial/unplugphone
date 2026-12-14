@@ -322,6 +322,23 @@ function Pair-Phone {
     return (Try-Pair $manual $again.Trim())
 }
 
+function Connect-AfterPair {
+    Step "Connecting to the paired phone"
+    for ($i = 0; $i -lt 8; $i++) {
+        Start-Sleep -Milliseconds 900
+        foreach ($c in (Get-MdnsEndpoints).Connect) {
+            $s = Connect-Endpoint $c
+            if ($s) { return $s }
+        }
+    }
+    Warn "Could not detect the connect address automatically."
+    Say  "    Type the IP:port at the top of the Wireless debugging screen"
+    $manual = ""
+    if (-not $DryRun) { $manual = Read-Host "    Connect address" }
+    if (-not $manual) { return $null }
+    return (Connect-Endpoint $manual.Trim())
+}
+
 function Find-Phone {
     $devs = @(Get-Devices | Where-Object { $_.State -eq "device" })
 
@@ -362,22 +379,8 @@ function Find-Phone {
     }
     if ($eps.Pair.Count -gt 0) {
         if (Pair-Phone) {
-            Step "Connecting to the paired phone"
-            for ($i = 0; $i -lt 8; $i++) {
-                Start-Sleep -Milliseconds 900
-                foreach ($c in (Get-MdnsEndpoints).Connect) {
-                    $s = Connect-Endpoint $c
-                    if ($s) { return $s }
-                }
-            }
-            Warn "Could not detect the connect address automatically."
-            Say  "    Type the IP:port at the top of the Wireless debugging screen"
-            $manual = ""
-            if (-not $DryRun) { $manual = Read-Host "    Connect address" }
-            if ($manual) {
-                $s = Connect-Endpoint $manual.Trim()
-                if ($s) { return $s }
-            }
+            $s = Connect-AfterPair
+            if ($s) { return $s }
         }
     }
 
@@ -418,6 +421,30 @@ function Find-Phone {
     $devs = @(Get-Devices | Where-Object { $_.State -eq "device" })
     $usbDev = $devs | Where-Object { -not (Test-WirelessSerial $_.Serial) } | Select-Object -First 1
     if ($usbDev) { Ok "Falling back to USB: $($usbDev.Serial)"; return $usbDev.Serial }
+
+    # The phone can be on the network and still refuse this PC - that is what
+    # happens after "Forget" on the phone. Android only accepts a new pairing,
+    # and its pairing service exists only while the dialog is open. Wait for
+    # the user instead of exiting and making them guess.
+    if (-not $DryRun) {
+        Warn "Nothing connected yet. If you removed this PC on the phone ('Forget'),"
+        Say  "    open Wireless debugging > Pair device with pairing code and keep"
+        Say  "    that dialog open. Then press Enter here to scan again (q = quit)."
+        for ($attempt = 1; $attempt -le 3; $attempt++) {
+            $answer = Read-Host "    Rescan"
+            if ($answer -eq "q") { break }
+            $eps = Get-MdnsEndpoints
+            foreach ($ep in $eps.Connect) {
+                $s = Connect-Endpoint $ep
+                if ($s) { return $s }
+            }
+            if ($eps.Pair.Count -gt 0 -and (Pair-Phone)) {
+                $s = Connect-AfterPair
+                if ($s) { return $s }
+            }
+            if ($attempt -lt 3) { Warn "Still nothing. Is the pairing dialog open?" }
+        }
+    }
 
     return $null
 }

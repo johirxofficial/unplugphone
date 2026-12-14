@@ -239,6 +239,33 @@ pair_phone() {
     try_pair "$manual" "$(printf '%s' "$again" | tr -d ' ')"
 }
 
+connect_after_pair() {
+    local i=0 manual="" ep
+    step "Connecting to the paired phone"
+    while [ $i -lt 8 ]; do
+        sleep 0.9
+        collect_mdns
+        for ep in $MDNS_CONNECT; do
+            if connect_endpoint "$ep"; then
+                DEVICE="$ep"
+                return 0
+            fi
+        done
+        i=$((i + 1))
+    done
+    warn "Could not detect the connect address automatically."
+    say  "    Type the IP:port at the top of the Wireless debugging screen"
+    printf '    Connect address: '
+    [ "$DRY_RUN" -eq 1 ] && return 1
+    read -r manual || true
+    [ -z "$manual" ] && return 1
+    if connect_endpoint "$manual"; then
+        DEVICE="$manual"
+        return 0
+    fi
+    return 1
+}
+
 cached_endpoint() {
     if [ -f "$CACHE_FILE" ]; then
         local v
@@ -334,36 +361,8 @@ find_phone() {
             return 0
         fi
     done
-    if [ -n "$MDNS_PAIR" ]; then
-        if pair_phone; then
-            step "Connecting to the paired phone"
-            local i=0
-            local manual=""
-            while [ $i -lt 8 ]; do
-                sleep 0.9
-                collect_mdns
-                for ep in $MDNS_CONNECT; do
-                    if connect_endpoint "$ep"; then
-                        DEVICE="$ep"
-                        return 0
-                    fi
-                done
-                i=$((i + 1))
-            done
-            warn "Could not detect the connect address automatically."
-            say  "    Type the IP:port at the top of the Wireless debugging screen"
-            printf '    Connect address: '
-            local manual=""
-            if [ "$DRY_RUN" -eq 1 ]; then
-                manual=""
-            else
-                read -r manual || true
-            fi
-            if [ -n "$manual" ] && connect_endpoint "$manual"; then
-                DEVICE="$manual"
-                return 0
-            fi
-        fi
+    if [ -n "$MDNS_PAIR" ] && pair_phone; then
+        connect_after_pair && return 0
     fi
 
     # 3. the last endpoint that worked
@@ -422,6 +421,33 @@ find_phone() {
             return 0
         fi
     done
+
+    # The phone can be on the network and still refuse this machine - that is
+    # what happens after "Forget" on the phone. Android only accepts a new
+    # pairing, and its pairing service exists only while the dialog is open.
+    if [ "$DRY_RUN" -eq 0 ]; then
+        warn "Nothing connected yet. If you removed this machine on the phone ('Forget'),"
+        say  "    open Wireless debugging > Pair device with pairing code and keep"
+        say  "    that dialog open. Then press Enter here to scan again (q = quit)."
+        local attempt=1 answer="" ep
+        while [ $attempt -le 3 ]; do
+            printf '    Rescan: '
+            read -r answer || true
+            [ "$answer" = "q" ] && break
+            collect_mdns
+            for ep in $MDNS_CONNECT; do
+                if connect_endpoint "$ep"; then
+                    DEVICE="$ep"
+                    return 0
+                fi
+            done
+            if [ -n "$MDNS_PAIR" ] && pair_phone; then
+                connect_after_pair && return 0
+            fi
+            [ $attempt -lt 3 ] && warn "Still nothing. Is the pairing dialog open?"
+            attempt=$((attempt + 1))
+        done
+    fi
 
     return 1
 }
