@@ -137,6 +137,13 @@ This is the mode for "phone in my pocket, work on the laptop".
   after the session has already started — otherwise Android would lock the phone again
   five minutes later.
 
+If the terminal is force-killed (not closed normally), the 24 h timeout can stay
+behind. Reset it with:
+
+```bash
+adb shell settings put system screen_off_timeout 300000
+```
+
 **If the phone is locked when you start**, the lock screen is what scrcpy can show —
 Android does not let ADB see past a secure lock. Unlock it in the window with your
 PIN/pattern, then press **`Alt+O`** (scrcpy's "screen off" shortcut; use `Super+O` if your
@@ -198,6 +205,7 @@ mDNS finds the new port, or the cached IP is retried on `:5555`.
 | `protocol fault (couldn't read status message)` when pairing | You used the connect port, or the dialog closed. Use the IP:port **inside** the pairing dialog and keep it open |
 | `failed to connect` after pairing | The connect port changed — open Wireless debugging and use the IP:port at the top |
 | Pairing prompt never appears | VPN on the phone or laptop, guest Wi-Fi, or mDNS blocked; pair manually with `adb pair` |
+| `adb connect` fails after you delete the PC on the phone | That is "Forget": open **Pair device with pairing code**, keep it open, run the launcher and press Enter to rescan |
 | Mirror is laggy | Lower quality: `-Options "--max-size=1024 --max-fps=30"` |
 | Black window, no picture | Update scrcpy; try `--video-codec=h264` in `-Options` |
 | Lock screen instead of apps | Phone is locked — unlock it, then press `Alt+O` |

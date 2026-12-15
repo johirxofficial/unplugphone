@@ -9,7 +9,7 @@
 set -u
 
 APP="unplugphone"
-VERSION="1.0.0"
+VERSION="1.0.1"
 
 CACHE_DIR="${XDG_CACHE_HOME:-$HOME/.cache}/unplugphone"
 CACHE_FILE="$CACHE_DIR/last-endpoint"
@@ -122,7 +122,7 @@ list_devices() {
 
 is_wireless() {
     case "$1" in
-        *:[0-9]*) return 0 ;;
+        *:[0-9]*|*._adb-tls-connect._tcp) return 0 ;;
     esac
     return 1
 }
@@ -131,9 +131,39 @@ device_state() {
     list_devices | awk -v s="$1" '$1 == s { print $2; exit }'
 }
 
+tcp_open() {
+    # adb connect can sit for ~20 s on an unreachable endpoint (phone asleep,
+    # Wi-Fi off). A quick TCP probe keeps the scan responsive.
+    local ep="$1" host port pid killer rc
+    case "$ep" in
+        *:[0-9]*) ;;
+        *) return 0 ;;
+    esac
+    host="${ep%:*}"
+    port="${ep##*:}"
+    if command -v nc >/dev/null 2>&1; then
+        nc -z -w 1 "$host" "$port" >/dev/null 2>&1
+        return $?
+    fi
+    # No nc: use bash's /dev/tcp with a one-second killer as the timeout.
+    ( exec 3<>"/dev/tcp/$host/$port" ) >/dev/null 2>&1 &
+    pid=$!
+    ( sleep 1; kill -9 "$pid" 2>/dev/null ) >/dev/null 2>&1 &
+    killer=$!
+    wait "$pid" 2>/dev/null
+    rc=$?
+    kill -9 "$killer" 2>/dev/null
+    wait "$killer" 2>/dev/null
+    return $rc
+}
+
 connect_endpoint() {
     local ep="$1" state
     [ -z "$ep" ] && return 1
+    if ! tcp_open "$ep"; then
+        dim "no answer on $ep"
+        return 1
+    fi
     local out
     out="$(adbq connect "$ep")"
     [ -n "$out" ] && dim "$out"
@@ -154,36 +184,30 @@ connect_endpoint() {
 }
 
 collect_mdns() {
-    # A phone can advertise several records (and stale ones linger), so
-    # collect them all and let the caller try each.
+    # One query. Callers retry while they wait for a service to appear, so
+    # this must not loop on its own - that multiplies the wait badly.
     MDNS_CONNECT=""
     MDNS_PAIR=""
     local out line ep
-    local i=0
-    while [ $i -lt 5 ]; do
-        out="$(adbq mdns services)"
-        while IFS= read -r line; do
-            ep="$(printf '%s' "$line" | grep -oE '[0-9]{1,3}(\.[0-9]{1,3}){3}:[0-9]+' | head -n 1)"
-            [ -z "$ep" ] && continue
-            case "$line" in
-                *_adb-tls-connect*)
-                    case " $MDNS_CONNECT " in
-                        *" $ep "*) ;;
-                        *) MDNS_CONNECT="$MDNS_CONNECT $ep" ;;
-                    esac ;;
-                *_adb-tls-pairing*)
-                    case " $MDNS_PAIR " in
-                        *" $ep "*) ;;
-                        *) MDNS_PAIR="$MDNS_PAIR $ep" ;;
-                    esac ;;
-            esac
-        done <<EOF
+    out="$(adbq mdns services)"
+    while IFS= read -r line; do
+        ep="$(printf '%s' "$line" | grep -oE '[0-9]{1,3}(\.[0-9]{1,3}){3}:[0-9]+' | head -n 1)"
+        [ -z "$ep" ] && continue
+        case "$line" in
+            *_adb-tls-connect*)
+                case " $MDNS_CONNECT " in
+                    *" $ep "*) ;;
+                    *) MDNS_CONNECT="$MDNS_CONNECT $ep" ;;
+                esac ;;
+            *_adb-tls-pairing*)
+                case " $MDNS_PAIR " in
+                    *" $ep "*) ;;
+                    *) MDNS_PAIR="$MDNS_PAIR $ep" ;;
+                esac ;;
+        esac
+    done <<EOF
 $out
 EOF
-        if [ -n "$MDNS_CONNECT" ] || [ -n "$MDNS_PAIR" ]; then return 0; fi
-        sleep 0.8
-        i=$((i + 1))
-    done
 }
 
 try_pair() {
@@ -218,6 +242,17 @@ pair_phone() {
     fi
     code="$(printf '%s' "$code" | tr -d ' ')"
 
+    # The pairing service may need a moment to be advertised after the dialog
+    # opens, so give it a few short tries before asking for an address.
+    if [ -z "$MDNS_PAIR" ]; then
+        local w=0
+        while [ $w -lt 5 ]; do
+            collect_mdns
+            [ -n "$MDNS_PAIR" ] && break
+            sleep 0.7
+            w=$((w + 1))
+        done
+    fi
     for ep in $MDNS_PAIR; do
         try_pair "$ep" "$code" && return 0
     done
@@ -308,17 +343,6 @@ phone_locked() {
     adbq -s "$1" shell dumpsys window 2>/dev/null | grep -q 'isKeyguardShowing=true'
 }
 
-network_hint() {
-    warn "Checklist:"
-    warn "  - Phone and laptop on the same Wi-Fi (not a guest network)"
-    warn "  - Wireless debugging is ON in Developer options"
-    warn "  - No VPN or firewall is hiding the LAN"
-    warn "  - If the router blocks client-to-client traffic, use USB"
-    local lan
-    lan="$(lan_ip)"
-    [ -n "$lan" ] && warn "  - This laptop's LAN address(es): $lan"
-}
-
 # ------------------------------------------------------------- discovery
 find_phone() {
     local devs w hit ep cached ip usbdev
@@ -364,7 +388,13 @@ find_phone() {
 
     # 2. mDNS (wireless debugging advertises the current port)
     step "Looking for the phone on this network (mDNS)"
-    collect_mdns
+    local scan=0
+    while [ $scan -lt 5 ]; do
+        collect_mdns
+        if [ -n "$MDNS_CONNECT" ] || [ -n "$MDNS_PAIR" ]; then break; fi
+        sleep 0.8
+        scan=$((scan + 1))
+    done
     for ep in $MDNS_CONNECT; do
         ok "Found: $ep"
         if connect_endpoint "$ep"; then
@@ -550,7 +580,11 @@ if [ "$WIRELESS" -eq 1 ] && ! is_wireless "$DEVICE"; then
     fi
 fi
 
-if is_wireless "$DEVICE"; then cache_endpoint "$DEVICE"; fi
+if is_wireless "$DEVICE"; then
+    case "$DEVICE" in
+        *:[0-9]*) cache_endpoint "$DEVICE" ;;
+    esac
+fi
 
 if [ "$SCREEN_OFF" -eq 1 ] && phone_locked "$DEVICE"; then
     warn "The phone is locked right now - scrcpy will show its lock screen."

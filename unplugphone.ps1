@@ -59,7 +59,7 @@ param(
 
 $ErrorActionPreference = "Stop"
 $script:AppName = "UnplugPhone"
-$script:AppVersion = "1.0.0"
+$script:AppVersion = "1.0.1"
 $script:Scrcpy = $null
 $script:Adb = $null
 
@@ -189,11 +189,36 @@ function Get-Devices {
     return $list
 }
 
-function Test-WirelessSerial { param([string]$S) return ($S -match ":\d+$") }
+function Test-WirelessSerial {
+    param([string]$S)
+    # Either the classic ip:port serial or the mDNS name Android advertises
+    # for an already-connected wireless device.
+    return ($S -match ":\d+$" -or $S -like "*._adb-tls-connect._tcp")
+}
+
+function Test-TcpPort {
+    # adb connect can sit for ~20 s on an unreachable endpoint (phone asleep,
+    # Wi-Fi off). A quick TCP probe keeps the scan responsive.
+    param([string]$Endpoint, [int]$TimeoutMs = 1200)
+    if ($Endpoint -notmatch "^(.+):(\d+)$") { return $true }
+    $ip = $matches[1]
+    $port = [int]$matches[2]
+    $client = New-Object System.Net.Sockets.TcpClient
+    try {
+        $task = $client.ConnectAsync($ip, $port)
+        if (-not $task.Wait($TimeoutMs)) { return $false }
+        return $client.Connected
+    } catch { return $false }
+    finally { $client.Dispose() }
+}
 
 function Connect-Endpoint {
     param([string]$Endpoint)
     if (-not $Endpoint) { return $null }
+    if (-not (Test-TcpPort $Endpoint)) {
+        Say "    no answer on $Endpoint" "DarkGray"
+        return $null
+    }
     $r = Adb @("connect", $Endpoint)
     if ($r) { Say "    $r" "DarkGray" }
     for ($i = 0; $i -lt 3; $i++) {
@@ -210,8 +235,8 @@ function Connect-Endpoint {
 }
 
 function Get-MdnsEndpoints {
-    # A phone can advertise several records (and stale ones linger), so
-    # collect them all and let the caller try each.
+    # One query. Callers retry while they wait for a service to appear, so
+    # this must not loop on its own - that multiplies the wait badly.
     $res = [pscustomobject]@{ Connect = @(); Pair = @() }
     $mdns = Adb @("mdns", "services")
     foreach ($line in ($mdns -split "`r?`n")) {
@@ -297,14 +322,21 @@ function Pair-Phone {
     Say  "    Keep the 'Pair device with pairing code' dialog open while pairing;"
     Say  "    it closes if you leave Developer options or the screen locks."
     if ($Code) {
-        $code = $Code.Trim()
+        $code = ($Code -replace "\s", "")
     } else {
         $code = Read-Host "    Enter the 6-digit code shown on the phone"
         if (-not $code) { return $false }
-        $code = $code.Trim()
+        $code = ($code -replace "\s", "")
     }
 
-    $eps = @((Get-MdnsEndpoints).Pair)
+    # The pairing service may need a moment to be advertised after the dialog
+    # opens, so give it a few short tries before asking for an address.
+    $eps = @()
+    for ($i = 0; $i -lt 5; $i++) {
+        $eps = @((Get-MdnsEndpoints).Pair)
+        if ($eps.Count -gt 0) { break }
+        Start-Sleep -Milliseconds 700
+    }
     foreach ($ep in $eps) {
         if (Try-Pair $ep $code) { return $true }
     }
@@ -446,9 +478,10 @@ function Find-Phone {
         Say  "    straight away (q = quit)."
         for ($attempt = 1; $attempt -le 3; $attempt++) {
             $answer = Read-Host "    Rescan / code"
+            $answer = $answer.Trim()
             if ($answer -eq "q") { break }
             $preCode = ""
-            if ($answer -match "^\d{6}$") { $preCode = $answer.Trim() }
+            if ($answer -match "^\d{6}$") { $preCode = $answer }
             $eps = Get-MdnsEndpoints
             foreach ($ep in $eps.Connect) {
                 $s = Connect-Endpoint $ep
@@ -528,7 +561,7 @@ if ($Wireless -and -not (Test-WirelessSerial $device)) {
     }
 }
 
-if (Test-WirelessSerial $device) { Set-CachedEndpoint $device }
+if ($device -match ":\d+$") { Set-CachedEndpoint $device }
 
 if ($ScreenOff -and (Test-PhoneLocked $device)) {
     Warn "The phone is locked right now - scrcpy will show its lock screen."
